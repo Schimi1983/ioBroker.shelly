@@ -51,6 +51,8 @@ class MQTTClient extends BaseClient {
     processingQueue: boolean;
     /** True during destruction, to stop queuing new packets. */
     destroying: boolean;
+    /** True after the client sent valid credentials - nothing else is accepted before. */
+    private authenticated = false;
     /** The mqtt-connection wrapper around the stream (assigned in `start()`, called from the ctor). */
     client!: Connection;
     /** Resolve callback for waiting until real IP is received via iobroker-init/rpc (range extender support). */
@@ -427,6 +429,22 @@ class MQTTClient extends BaseClient {
         return false;
     }
 
+    /**
+     * Refuses a connection attempt: CONNACK "not authorized" and close the connection, as required
+     * by MQTT 3.1.1 (3.2.2.3) - a refused client must not keep using the connection.
+     *
+     * @param clientId client id of the connect packet (for the log)
+     */
+    private refuseConnection(clientId: string | undefined): void {
+        try {
+            this.client.connack({ returnCode: 4 });
+        } catch (err) {
+            this.adapter.log.debug(`[MQTT] Client communication error (connack): "${clientId}" - error: ${err}`);
+        }
+        // end() sends the CONNACK first; destroy() afterwards also closes a half-open socket
+        this.stream?.end(() => this.stream?.destroy());
+    }
+
     async destroy(): Promise<void> {
         // Set destroying flag to prevent new packets from being queued
         this.destroying = true;
@@ -467,8 +485,11 @@ class MQTTClient extends BaseClient {
             );
         }
 
-        // Update MQTT connection state before super.destroy() triggers deviceStatusUpdate(false)
-        void this.adapter.mqttConnectionUpdate(this.getDeviceId(), false);
+        // Update MQTT connection state before super.destroy() triggers deviceStatusUpdate(false).
+        // A refused connection never belonged to the device - its states stay untouched.
+        if (this.authenticated) {
+            void this.adapter.mqttConnectionUpdate(this.getDeviceId(), false);
+        }
 
         // Forget this client - but only if it was not already replaced by a newer connection
         const name = this.getId();
@@ -476,7 +497,7 @@ class MQTTClient extends BaseClient {
             delete MQTTClient.clientlist[name];
         }
 
-        super.destroy();
+        super.destroy(this.authenticated);
         this.adapter.log.debug(`[MQTT] Destroying`);
 
         for (const messageId in this.messageCache) {
@@ -850,6 +871,8 @@ class MQTTClient extends BaseClient {
                     packet.username === this.adapter.config.mqttusername &&
                     packet.password?.toString() === this.adapter.config.mqttpassword
                 ) {
+                    this.authenticated = true;
+
                     // check for existing instances
                     MQTTClient._registerRun(this);
 
@@ -1071,13 +1094,7 @@ class MQTTClient extends BaseClient {
                         );
                     }
 
-                    try {
-                        this.client.connack({ returnCode: 4 });
-                    } catch (err) {
-                        this.adapter.log.debug(
-                            `[MQTT] Client communication error (connack): "${packet.clientId}" - error: ${err}`,
-                        );
-                    }
+                    this.refuseConnection(packet.clientId);
                 }
             } else {
                 this.adapter.log.error(
@@ -1087,13 +1104,7 @@ class MQTTClient extends BaseClient {
                     `[MQTT] DO NOT CHANGE THE CLIENT-ID OF YOUR SHELLY DEVICES (see adapter documentation for details)`,
                 );
 
-                try {
-                    this.client.connack({ returnCode: 4 });
-                } catch (err) {
-                    this.adapter.log.debug(
-                        `[MQTT] Client communication error (connack): "${packet.clientId}" - error: ${err}`,
-                    );
-                }
+                this.refuseConnection(packet.clientId);
             }
         });
 
@@ -1121,6 +1132,10 @@ class MQTTClient extends BaseClient {
 
         this.client.on('publish', async packet => {
             if (this.adapter.isUnloaded) {
+                return;
+            }
+            if (!this.authenticated) {
+                this.adapter.log.debug(`[MQTT] Publish: ${this.getLogInfo()} - not connected, ignoring packet`);
                 return;
             }
 
@@ -1172,6 +1187,9 @@ class MQTTClient extends BaseClient {
 
         // this.client pinged
         this.client.on('pingreq', () => {
+            if (!this.authenticated) {
+                return;
+            }
             try {
                 this.client.pingresp();
             } catch (err) {
@@ -1183,6 +1201,9 @@ class MQTTClient extends BaseClient {
 
         // response for QoS2
         this.client.on('pubrec', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             const qosmsg = this.getCachedMessage(packet.messageId);
             if (qosmsg && qosmsg.cmd === 'publish') {
                 try {
@@ -1202,6 +1223,9 @@ class MQTTClient extends BaseClient {
 
         // response for QoS2
         this.client.on('pubcomp', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             const qosmsg = this.getCachedMessage(packet.messageId);
             if (qosmsg && qosmsg.cmd === 'pubrec') {
                 this.deleteResendState2Client(packet.messageId);
@@ -1214,6 +1238,9 @@ class MQTTClient extends BaseClient {
 
         // response for QoS2
         this.client.on('pubrel', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             const qosmsg = this.getCachedMessage(packet.messageId);
             if (qosmsg && qosmsg.cmd === 'pubrec') {
                 try {
@@ -1233,6 +1260,9 @@ class MQTTClient extends BaseClient {
 
         // response for QoS1
         this.client.on('puback', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             // remove this message from queue
             const qosmsg = this.getCachedMessage(packet.messageId);
             if (qosmsg && qosmsg.cmd === 'publish') {
@@ -1245,6 +1275,9 @@ class MQTTClient extends BaseClient {
         });
 
         this.client.on('unsubscribe', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             this.adapter.log.debug(`[MQTT] Unsubscribe ${this.getLogInfo()}: ${JSON.stringify(packet)}`);
 
             try {
@@ -1258,6 +1291,9 @@ class MQTTClient extends BaseClient {
 
         // this.client subscribed
         this.client.on('subscribe', packet => {
+            if (!this.authenticated) {
+                return;
+            }
             // send a suback with messageId and granted QoS level
             this.adapter.log.debug(`[MQTT] Subscribe ${this.getLogInfo()}: ${JSON.stringify(packet)}`);
             const granted: number[] = [];
