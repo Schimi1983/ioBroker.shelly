@@ -154,6 +154,28 @@ describe('HTTP polling', function () {
         assert.deepStrictEqual(client.requests, ['/rpc/Shelly.GetStatus', '/rpc/Shelly.GetDeviceInfo']);
     });
 
+    it('Gen 2+: the configuration is read again if processing a value failed', async function () {
+        const responses = {
+            '/rpc/Shelly.GetStatus': { sys: { cfg_rev: 1 } },
+            '/rpc/Shelly.GetConfig': { 'switch:0': { name: 'S0' } },
+        };
+        const client = new TestClient(2, responses);
+        client.setPollUrls(['/rpc/Shelly.GetStatus', '/rpc/Switch.GetConfig?id=0']);
+        let calls = 0;
+        client.device.s1.mqtt.http_publish_funct = value => {
+            if (++calls === 1) {
+                throw new Error('object store not reachable');
+            }
+            return value;
+        };
+
+        await client.httpIoBrokerState();
+        client.requests = [];
+        await client.httpIoBrokerState();
+        assert.deepStrictEqual(client.requests.sort(), ['/rpc/Shelly.GetConfig', '/rpc/Shelly.GetStatus']);
+        assert.deepStrictEqual(client.valueOf('/rpc/Switch.GetConfig?id=0'), { name: 'S0' });
+    });
+
     it('Gen 1: answers /settings/relay/N, /settings/emeter/N and /roller/N from /settings and /status', async function () {
         const responses = {
             '/settings': { relays: [{ name: 'R0' }, { name: 'R1' }], emeters: [{ ctraf_type: 120 }] },
