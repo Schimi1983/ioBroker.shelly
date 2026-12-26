@@ -175,4 +175,43 @@ describe('HTTP polling', function () {
         assert.deepStrictEqual(client.requests.sort(), ['/rpc/Shelly.GetConfig', '/rpc/Shelly.GetStatus']);
         assert.deepStrictEqual(client.valueOf('/rpc/Switch.GetConfig?id=0'), { name: 'S0' });
     });
+
+    it('Gen 2+: the configuration is read again after it was invalidated, also while a cycle is running', async function () {
+        const responses = {
+            '/rpc/Shelly.GetStatus': { sys: { cfg_rev: 1 } },
+            '/rpc/Shelly.GetConfig': { 'switch:0': { name: 'S0' }, 'irdevice:200': { name: 'TV' } },
+        };
+        const all = ['/rpc/Shelly.GetConfig', '/rpc/Shelly.GetStatus'];
+        const client = new TestClient(2, responses);
+        client.setPollUrls(['/rpc/Shelly.GetStatus', '/rpc/Switch.GetConfig?id=0', '/rpc/IRDevice.GetConfig?id=200']);
+        client.device.s2.mqtt.http_publish_on_change = true;
+        const poll = async () => {
+            client.requests = [];
+            await client.httpIoBrokerState();
+            return client.requests.sort();
+        };
+
+        assert.deepStrictEqual(await poll(), all);
+        assert.deepStrictEqual(await poll(), ['/rpc/Shelly.GetStatus']);
+
+        client.invalidateHttpStates();
+        responses['/rpc/Shelly.GetConfig']['irdevice:200'].name = 'Radio';
+        assert.deepStrictEqual(await poll(), all);
+        assert.deepStrictEqual(client.valueOf('/rpc/IRDevice.GetConfig?id=200'), { name: 'Radio' });
+
+        // Invalidated after the response was sent - the response of this cycle is outdated
+        client.invalidateHttpStates();
+        const { requestAsync } = client;
+        client.requestAsync = async function (url) {
+            const body = await requestAsync.call(this, url);
+            if (url === '/rpc/Shelly.GetConfig') {
+                this.requestAsync = requestAsync;
+                this.invalidateHttpStates();
+            }
+            return body;
+        };
+        assert.deepStrictEqual(await poll(), all);
+        assert.deepStrictEqual(await poll(), all);
+        assert.deepStrictEqual(await poll(), ['/rpc/Shelly.GetStatus']);
+    });
 });
