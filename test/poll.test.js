@@ -128,10 +128,11 @@ describe('HTTP poll loop', function () {
         }
     });
 
-    it('a second call while a poll is running does not start another one', async function () {
+    it('a running poll is neither repeated nor scheduled again after polling was stopped', async function () {
         const client = new OfflineClient(30);
         client.adapter.isOnline = () => true;
         client.httpEndpoint = '127.0.0.1:80';
+        client.deviceId = 'TEST#1#1';
         client.http = { '/status': ['s0'] };
         client.device = {};
         client.objectHelper = { processObjectQueue: noop };
@@ -142,14 +143,15 @@ describe('HTTP poll loop', function () {
             return new Promise(resolve => (answer = resolve));
         };
 
-        const first = client.httpIoBrokerState();
+        const running = client.httpIoBrokerState();
         await wait(10);
-        const second = client.httpIoBrokerState();
+        await client.httpIoBrokerState(); // requests a repetition of the running cycle
+        client.stopPolling();
         answer('{}');
-        await Promise.all([first, second]);
+        await running;
 
         assert.strictEqual(requests, 1);
-        assert.ok(client.httpIoBrokerStateTimeout, 'one run must be scheduled');
+        assert.strictEqual(client.httpIoBrokerStateTimeout, null);
         client.destroy();
     });
 });
