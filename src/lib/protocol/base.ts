@@ -912,7 +912,12 @@ export class BaseClient implements ShellyClient {
         }
         let configComplete = true;
 
-        for (const httpUrl in this.http) {
+        // Status first: a value which the device also pushes (e.g. a relay) may change while the other
+        // requests are running - the combined response from the start of the cycle would set it back
+        const isStatusUrl = (url: string): boolean => /\.GetStatus(\?|$)/.test(url);
+        const httpUrls = Object.keys(this.http).sort((a, b) => Number(isStatusUrl(b)) - Number(isStatusUrl(a)));
+
+        for (const httpUrl of httpUrls) {
             const dps = this.http[httpUrl];
             const isConfigUrl = BaseClient.isConfigUrl(httpUrl);
             const onChangeOnly = dps.every(id => this.device[id]?.[this.type]?.http_publish_on_change);

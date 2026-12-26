@@ -214,4 +214,25 @@ describe('HTTP polling', function () {
         assert.deepStrictEqual(await poll(), all);
         assert.deepStrictEqual(await poll(), ['/rpc/Shelly.GetStatus']);
     });
+
+    it('Gen 2+: a value pushed by the device is not set back by an older combined response', async function () {
+        const responses = {
+            '/rpc/Shelly.GetStatus': { sys: { cfg_rev: 1 }, 'switch:0': { output: false } },
+            '/rpc/WiFi.ListAPClients': {},
+        };
+        const client = new TestClient(2, responses);
+        client.setPollUrls(['/rpc/Shelly.GetStatus', '/rpc/WiFi.ListAPClients', '/rpc/Switch.GetStatus?id=0']);
+        const { requestAsync } = client;
+        client.requestAsync = async function (url) {
+            if (url === '/rpc/WiFi.ListAPClients') {
+                // the relay is switched on and the device pushes the new value while the cycle is running
+                this.values['TEST#1#1.s2'] = JSON.stringify({ output: true });
+            }
+            return requestAsync.call(this, url);
+        };
+
+        await client.httpIoBrokerState();
+        assert.deepStrictEqual(client.valueOf('/rpc/Switch.GetStatus?id=0'), { output: true });
+        assert.deepStrictEqual(client.requests, ['/rpc/Shelly.GetStatus', '/rpc/WiFi.ListAPClients']);
+    });
 });
