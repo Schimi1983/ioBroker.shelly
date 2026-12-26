@@ -251,7 +251,7 @@ See [documentation (en)](https://github.com/iobroker-community-adapters/ioBroker
 
 - (mcm1957) Added: support for Shelly Nolu Bars, Floor, Hexo, Mosaic, Neonix, Ropix and Trigon Gen4 (refers to #1798)
 - (mcm1957) Added: support for virtual components Enum, Group and Text
-- (Schimi1983) Fixed: HTTP polling could run twice per device or continue after the connection was closed (#1738)
+- (Schimi1983) Fixed: HTTP polling stops when the connection of a device is closed, closing it during a poll could crash the adapter (#1738)
 
 ### 12.3.0-alpha.1 (2026-12-23)
 

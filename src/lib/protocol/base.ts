@@ -880,11 +880,11 @@ export class BaseClient implements ShellyClient {
                 `[httpIoBrokerState] Device ${this.getLogInfo()} is offline (or HTTP endpoint is unknown) - waiting`,
             );
 
-            // getPollTime() is 0 if polling is disabled and NaN-safe - the raw config value
-            // could be 0/NaN and would turn this into a busy loop. Wait 60 s in that case.
+            // An empty or invalid poll time would turn this into a busy loop. Not getPollTime(), it is
+            // one hour for battery devices - too long to wait until the device is online.
             this.httpIoBrokerStateTimeout = setTimeout(
                 async () => await this.httpIoBrokerState(),
-                (this.getPollTime() || 60) * 1000,
+                (Number(this.adapter.config.polltime) || 60) * 1000,
             );
             return;
         }
@@ -893,7 +893,15 @@ export class BaseClient implements ShellyClient {
 
         let pollTime = this.getPollTime();
         for (const httpUrl in this.http) {
+            // The connection was closed while the previous request was running
+            if (this.destroyed) {
+                break;
+            }
             const dps = this.http[httpUrl];
+            // createObjects() has replaced the list while the previous request was running
+            if (!dps) {
+                continue;
+            }
             const onChangeOnly = dps.every(id => this.device[id]?.[this.type]?.http_publish_on_change);
             if (onChangeOnly && this.httpReadUrls.has(httpUrl)) {
                 continue;
